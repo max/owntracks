@@ -11,7 +11,7 @@ services:
       - MQTT_USERNAME=owntracks
       - MQTT_PASSWORD=owntracks
     ports:
-      - 1883:1883
+      - "127.0.0.1:1883:1883"
     restart: unless-stopped
 
   frontend:
@@ -28,11 +28,14 @@ services:
       - SERVER_HOST=recorder
       - SERVER_PORT=8083
     ports:
-      - 8080:8080
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./frontend/config.local.js:/usr/share/nginx/html/config/config.js:ro
     restart: unless-stopped
 
   recorder:
     image: owntracks/recorder
+    command: ["--norevgeo"]
     depends_on:
       - broker
     environment:
