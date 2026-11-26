@@ -3,14 +3,20 @@ package handler
 import (
 	"io"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
 
 func TestHandler(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://unused:unused@127.0.0.1:1/unused?sslmode=disable")
-	t.Setenv("RECORDER_USER", "bench")
-	t.Setenv("RECORDER_PASSWORD", "test-only")
+	url, token := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_RECORDER_TOKEN")
+	if (url == "") != (token == "") {
+		t.Fatal("set TEST_DATABASE_URL and TEST_RECORDER_TOKEN together")
+	}
+	if url == "" {
+		url = "postgres://unused:unused@127.0.0.1:1/unused?sslmode=disable"
+	}
+	t.Setenv("DATABASE_URL", url)
 
 	for _, tt := range []struct {
 		method, path, body string
@@ -26,10 +32,21 @@ func TestHandler(t *testing.T) {
 		{"POST", "/api/index?__route=pub&u=other", `{}`, true, 403, "Forbidden"},
 	} {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			if tt.auth && token == "" {
+				if tt.status != 200 || tt.path != "/api/0/version" {
+					t.Skip("requires TEST_DATABASE_URL and TEST_RECORDER_TOKEN for bench")
+				}
+				// An unavailable credential store must fail closed without discarding queued fixes.
+				tt.status, tt.want = 503, "Service Unavailable"
+			}
 			r := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
 			r.Header.Set("Content-Type", "application/json")
 			if tt.auth {
-				r.SetBasicAuth("bench", "test-only")
+				password := token
+				if password == "" {
+					password = "test-only"
+				}
+				r.SetBasicAuth("bench", password)
 			}
 
 			w := httptest.NewRecorder()

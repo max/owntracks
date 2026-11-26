@@ -92,4 +92,4 @@ OwnTracks links are pinned to the exact iOS commit examined (`bbb7b762`, release
 - [Core Motion subscriptions](https://github.com/owntracks/ios/blob/bbb7b76220ff5e62b46ddaf76ac47b72cfd21c95/OwnTracks/OwnTracks/LocationManager.m#L249-L283) and [Apple’s CMMotionActivity API](https://developer.apple.com/documentation/coremotion/cmmotionactivity)
 - [Network path classification and Wi-Fi details](https://github.com/owntracks/ios/blob/bbb7b76220ff5e62b46ddaf76ac47b72cfd21c95/OwnTracks/OwnTracks/ConnType.m#L32-L156)
 - [HTTP queue construction and request headers](https://github.com/owntracks/ios/blob/bbb7b76220ff5e62b46ddaf76ac47b72cfd21c95/OwnTracks/OwnTracks/Connection.m#L339-L461)
-- [Go ingest and read projections](../server/internal/recorder/app.go) and [PostgreSQL migrations](../server/migrations/)
+- [Go ingest and read projections](../recorder/internal/recorder/app.go) and [PostgreSQL migrations](../recorder/migrations/)

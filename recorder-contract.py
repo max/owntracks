@@ -94,7 +94,7 @@ assert call(new, "/pub?d=contract2", body, {"Content-Type": "application/json"})
 )
 assert call(new, "/api/0/locations?user=bench&device=contract2")[1]["count"] == 4
 other = {
-    "Authorization": "Basic b3RoZXI6b3RoZXItdGVzdA==",
+    "Authorization": os.environ["OTHER_AUTHORIZATION"],
     "Content-Type": "application/json",
 }
 body = json.dumps(

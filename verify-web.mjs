@@ -56,8 +56,8 @@ try {
         requestId: params.requestId,
         authChallengeResponse: {
           response: "ProvideCredentials",
-          username: "owntracks",
-          password: "owntracks",
+          username: "ios-test",
+          password: process.env.RECORDER_TOKEN,
         },
       });
     }

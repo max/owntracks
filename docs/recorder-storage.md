@@ -1,6 +1,6 @@
 # Recorder storage: users, devices, and locations
 
-One PostgreSQL database serves many users. Each user owns devices; a device belongs to exactly one user. There is no tenant, organization, or sharing layer. Alice’s `phone` and Bob’s `phone` have distinct device IDs. See [migration 007](../server/migrations/007_users_devices.sql) and the [iOS field provenance dictionary](location-field-provenance.md) for the precise handset sources, units, and omission rules.
+One PostgreSQL database serves many users. Each user owns devices; a device belongs to exactly one user. There is no tenant, organization, or sharing layer. Alice’s `phone` and Bob’s `phone` have distinct device IDs. See [migration 007](../recorder/migrations/007_users_devices.sql) and the [iOS field provenance dictionary](location-field-provenance.md) for the precise handset sources, units, and omission rules.
 
 ## Field dictionary (implemented schema)
 
@@ -8,6 +8,7 @@ One PostgreSQL database serves many users. Each user owns devices; a device belo
 |---|---|---|
 | `users.id` | bigint identity, primary key | Stable database identity for one account. |
 | `users.username` | text, unique | Account name matched to the authenticated principal. Not a device label. |
+| `users.token_digest` | nullable bytea, 32 bytes | SHA-256 of the CLI-generated random token. NULL means this account cannot authenticate. |
 | `devices.id` | bigint identity, primary key | Compact device key carried by history and latest rows. |
 | `devices.user_id` | bigint → users.id | The owner. Moving an existing device to another account would move access to its history; there is no reassignment API. |
 | `devices.name` | text | Client-selected name; unique with `user_id`, not globally. `tid` is not this key. |
@@ -22,7 +23,7 @@ One PostgreSQL database serves many users. Each user owns devices; a device belo
 | `latest.tst` | bigint | Prevents a stale offline replay from replacing a newer point. A timestamp tie keeps the first accepted latest entry. |
 | `latest.latest_json` | text | Ready-to-return latest object, with canonical `username`, `device`, `topic`, and no `isorcv`. This duplicate document is stored once per device, not per history row. |
 
-The `(device_id,tst,lat,lon)` unique key ignores exact fix replays; another coordinate at the same second is a separate history point. An atomic SQL statement inserts history and conditionally updates latest. `recorder_device` resolves the authenticated username and device name, registering missing identities on first publish. Registrations are not credentials.
+The `(device_id,tst,lat,lon)` unique key ignores exact fix replays; another coordinate at the same second is a separate history point. An atomic SQL statement inserts history and conditionally updates latest. `recorder_device` takes the authenticated user ID and device name. First publish can register a device but cannot create a user.
 
 ### What stays in the documents
 
@@ -41,7 +42,16 @@ There is no JSONB copy or GIN index in the migrated layout. Text also preserves 
 
 ## Access and migration
 
-Configure `RECORDER_USERS` as a secret JSON object mapping usernames to Basic Auth passwords. When unset, the old `RECORDER_USER`/`RECORDER_PASSWORD` pair still works. The process loads credentials at startup; restart to rotate. Use HTTPS in production. Credentials are not stored in these tables. Reads are scoped by the authenticated account in SQL; this is application enforcement, not PostgreSQL row-level security. There is no cross-account list or shared map.
+Run Goose up through [008](../recorder/migrations/008_user_tokens.sql) first. The `recorder` binary defaults to `serve` and also provides two admin commands (both use `DATABASE_URL`):
+
+```sh
+recorder user create alice  # new username; fails if already present
+recorder user rotate alice  # existing username; replaces token immediately
+```
+
+Each successful command prints the new random 256-bit token to stdout **once**. Store it securely and use it as Alice’s Basic Auth password in the app; use HTTPS. Neither command accepts human-chosen passwords. For local Compose, prefix the command with `docker compose -p owntracks-go -f compose.go.yml exec -T server`. `recorder serve` needs to read credentials, not modify them; run the admin CLI separately with DB credentials authorized to insert/update `users` in production (including for a Vercel deployment).
+
+PostgreSQL is the only source of logins. Migration 008 preserves existing users and history but leaves their token digests NULL. Use `rotate` to provision those users; use `create` for old environment-only accounts not present in the database. The old environment passwords are not accepted. Coordinate the cutover and update clients: stock iOS drops a queued report on `401`. For later rotations, update all devices using that user. New requests check the digest against PostgreSQL, so rotation requires no restart. An unavailable DB returns `503`, not `401`. Reads are scoped by authenticated user ID in SQL; there is no cross-account sharing or row-level security.
 
 Migration 007 backfills identities, links existing history by device ID, and renders existing latest documents before removing the old columns. Coordinate migration and binary rollout: old binaries do not understand the new schema. Downgrade to JSONB fails transactionally if a new document cannot be represented there. The local upgrade preserved all 20 pre-existing points before the simulator test.
 

@@ -56,7 +56,7 @@ with TemporaryDirectory() as tmp:
                         received_at timestamptz NOT NULL DEFAULT clock_timestamp(),history_json text NOT NULL, UNIQUE(username,device,tst,lat,lon));
                         CREATE TABLE latest(username text,device text,id bigint NOT NULL REFERENCES locations,tst bigint NOT NULL,latest_json text NOT NULL,PRIMARY KEY(username,device));"""
                 else:
-                    migrations = Path(__file__).resolve().parent / "server/migrations"
+                    migrations = Path(__file__).resolve().parent / "recorder/migrations"
                     setup = "\n".join(
                         p.read_text().split("-- +goose Down")[0]
                         for p in sorted(migrations.glob("*.sql"))
@@ -86,7 +86,7 @@ with TemporaryDirectory() as tmp:
                     + (
                         "username,device"
                         if flat
-                        else "recorder_device(username,device)"
+                        else "recorder_device((SELECT id FROM users WHERE users.username=fixture.username),device)"
                     )
                     + ",tst,lat,lon,wire FROM fixture WHERE i=(SELECT nextval('feed'))"
                 )

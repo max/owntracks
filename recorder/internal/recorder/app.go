@@ -4,7 +4,6 @@ package recorder
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,48 +24,17 @@ const version = "1.0.7" // Recorder API compatibility version.
 var name = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$`)
 
 type app struct {
-	db          *pgxpool.Pool
-	credentials map[string][32]byte
+	db *pgxpool.Pool
 }
 
 // New builds the API and its connection pool. Schema migrations run separately.
 func New(ctx context.Context) (*fiber.App, error) {
-	users := map[string]string{}
-	if raw, ok := os.LookupEnv("RECORDER_USERS"); ok {
-		if err := json.Unmarshal([]byte(raw), &users); err != nil {
-			return nil, errors.New("invalid RECORDER_USERS")
-		}
-	} else {
-		users[os.Getenv("RECORDER_USER")] = os.Getenv("RECORDER_PASSWORD")
-	}
-	if len(users) == 0 || os.Getenv("DATABASE_URL") == "" {
-		return nil, errors.New("database and credentials required")
-	}
-
-	credentials := make(map[string][32]byte, len(users))
-	for user, pass := range users {
-		if !name.MatchString(user) || pass == "" {
-			return nil, errors.New("invalid recorder credentials")
-		}
-		credentials[user] = sha256.Sum256([]byte(user + ":" + pass))
-	}
-
-	config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return nil, errors.New("invalid DATABASE_URL")
-	}
-
-	// Avoid relying on prepared statements surviving across pooled transactions.
-	if os.Getenv("PGX_EXEC_MODE") != "prepared" {
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-	}
-	config.MaxConns = min(config.MaxConns, 8)
-	db, err := pgxpool.NewWithConfig(ctx, config)
+	db, err := OpenDB(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	a := app{db, credentials}
+	a := app{db}
 	f := fiber.New(fiber.Config{BodyLimit: 64 << 10})
 	f.Get("/healthz", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
@@ -91,25 +59,50 @@ func New(ctx context.Context) (*fiber.App, error) {
 	return f, nil
 }
 
+// OpenDB opens the pool used by the HTTP API or the local admin CLI.
+func OpenDB(ctx context.Context) (*pgxpool.Pool, error) {
+	if os.Getenv("DATABASE_URL") == "" {
+		return nil, errors.New("DATABASE_URL is required")
+	}
+	config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return nil, errors.New("invalid DATABASE_URL")
+	}
+
+	// Avoid relying on prepared statements surviving across pooled transactions.
+	if os.Getenv("PGX_EXEC_MODE") != "prepared" {
+		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	}
+	config.MaxConns = min(config.MaxConns, 8)
+	return pgxpool.NewWithConfig(ctx, config)
+}
+
 func (a app) auth(c fiber.Ctx) error {
 	scheme, value, _ := strings.Cut(c.Get("Authorization"), " ")
 	raw, err := base64.StdEncoding.DecodeString(value)
-	user, _, _ := strings.Cut(string(raw), ":")
-	want, ok := a.credentials[user]
-	sum := sha256.Sum256(raw)
-	if !strings.EqualFold(scheme, "Basic") || err != nil || subtle.ConstantTimeCompare(sum[:], want[:]) != 1 || !ok {
-		c.Set("WWW-Authenticate", `Basic realm="OwnTracks"`)
-		return c.SendStatus(401)
-	}
-
-	// Read filters may narrow this account’s results, never widen them.
-	c.Locals("owner", user)
+	user, token, hasToken := strings.Cut(string(raw), ":")
 	c.Set("Cache-Control", "private, no-store")
 
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 	defer cancel()
 	c.SetContext(ctx)
-	return c.Next()
+
+	if strings.EqualFold(scheme, "Basic") && err == nil && hasToken && token != "" && name.MatchString(user) {
+		var id int64
+		digest := sha256.Sum256([]byte(token))
+		err = a.db.QueryRow(ctx, "SELECT id FROM users WHERE username=$1 AND token_digest=$2", user, digest[:]).Scan(&id)
+		if err == nil {
+			c.Locals("ownerID", id)
+			c.Locals("owner", user)
+			return c.Next()
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return dbFailure(err)
+		}
+	}
+
+	c.Set("WWW-Authenticate", `Basic realm="OwnTracks"`)
+	return c.SendStatus(401)
 }
 
 func field(c fiber.Ctx, key string) string {
@@ -201,7 +194,7 @@ func (a app) publish(c fiber.Ctx) error {
 	 ON CONFLICT(device_id,tst,lat,lon) DO NOTHING RETURNING device_id,id,tst)
 	 INSERT INTO latest(device_id,id,tst,latest_json) SELECT device_id,id,tst,$7 FROM point
 	 ON CONFLICT(device_id) DO UPDATE SET id=excluded.id,tst=excluded.tst,latest_json=excluded.latest_json
-	 WHERE latest.tst<excluded.tst`, user, device, p.Tst, *p.Lat, *p.Lon, string(history), string(head))
+	 WHERE latest.tst<excluded.tst`, c.Locals("ownerID"), device, p.Tst, *p.Lat, *p.Lon, string(history), string(head))
 	if err != nil {
 		return dbFailure(err)
 	}
@@ -211,8 +204,8 @@ func (a app) publish(c fiber.Ctx) error {
 func (a app) last(c fiber.Ctx) error {
 	user, device := field(c, "user"), field(c, "device")
 	q := `SELECT latest_json FROM latest h JOIN devices d ON d.id=h.device_id JOIN users u ON u.id=d.user_id
-	WHERE u.username=$1 AND ($2='' OR u.username=$2) AND ($3='' OR ($2<>'' AND d.name=$3)) ORDER BY d.name`
-	rows, err := a.db.Query(c.Context(), q, c.Locals("owner"), user, device)
+	WHERE u.id=$1 AND ($2='' OR u.username=$2) AND ($3='' OR ($2<>'' AND d.name=$3)) ORDER BY d.name`
+	rows, err := a.db.Query(c.Context(), q, c.Locals("ownerID"), user, device)
 	data, err := collect(rows, err, field(c, "fields"))
 	if err != nil {
 		return dbFailure(err)
@@ -239,14 +232,14 @@ func (a app) list(c fiber.Ctx) error {
 	if device != "" {
 		err := a.db.QueryRow(c.Context(), `SELECT array_agg('/store/rec/' || $1 || '/' || $2 || '/' || month || '.rec' ORDER BY month) FROM
     (SELECT DISTINCT to_char(to_timestamp(tst) AT TIME ZONE 'UTC','YYYY-MM') AS month
-     FROM locations l JOIN devices d ON d.id=l.device_id JOIN users u ON u.id=d.user_id WHERE username=$1 AND d.name=$2 AND username=$4) AS files
-    WHERE month <= to_char(to_timestamp($3::bigint) AT TIME ZONE 'UTC','YYYY-MM')`, user, device, to, c.Locals("owner")).Scan(&values)
+     FROM locations l JOIN devices d ON d.id=l.device_id JOIN users u ON u.id=d.user_id WHERE username=$1 AND d.name=$2 AND u.id=$4) AS files
+    WHERE month <= to_char(to_timestamp($3::bigint) AT TIME ZONE 'UTC','YYYY-MM')`, user, device, to, c.Locals("ownerID")).Scan(&values)
 		if err != nil {
 			return dbFailure(err)
 		}
 	} else {
 		err := a.db.QueryRow(c.Context(), `SELECT array_agg(value ORDER BY value) FROM
-   (SELECT DISTINCT CASE WHEN $1='' THEN username ELSE d.name END AS value FROM devices d JOIN users u ON u.id=d.user_id WHERE username=$2 AND ($1='' OR username=$1)) AS names`, user, c.Locals("owner")).Scan(&values)
+   (SELECT DISTINCT CASE WHEN $1='' THEN username ELSE d.name END AS value FROM devices d JOIN users u ON u.id=d.user_id WHERE u.id=$2 AND ($1='' OR username=$1)) AS names`, user, c.Locals("ownerID")).Scan(&values)
 		if err != nil {
 			return dbFailure(err)
 		}
@@ -281,8 +274,8 @@ func (a app) history(c fiber.Ctx) error {
 
 	// Recorder excludes both time boundaries. A positive limit reads newest insertions first.
 	limit, _ := strconv.Atoi(field(c, "limit"))
-	q := `SELECT history_json FROM locations l JOIN devices d ON d.id=l.device_id JOIN users u ON u.id=d.user_id WHERE username=$1 AND d.name=$2 AND tst>$3 AND tst<$4 AND username=$5 ORDER BY l.id`
-	args := []any{user, device, from, to, c.Locals("owner")}
+	q := `SELECT history_json FROM locations l JOIN devices d ON d.id=l.device_id JOIN users u ON u.id=d.user_id WHERE username=$1 AND d.name=$2 AND tst>$3 AND tst<$4 AND u.id=$5 ORDER BY l.id`
+	args := []any{user, device, from, to, c.Locals("ownerID")}
 	if limit > 0 {
 		q += ` DESC LIMIT $6`
 		args = append(args, limit)

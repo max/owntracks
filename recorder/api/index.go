@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
-	"github.com/max/owntracks/server/internal/recorder"
+	"github.com/max/owntracks/recorder/internal/recorder"
 )
 
 // A warm Vercel instance reuses its Fiber app and database pool across requests.

@@ -114,13 +114,13 @@ def main():
                 reports,
                 args.port,
                 os.getenv("RECORDER_USER", "owntracks"),
-                os.getenv("RECORDER_PASSWORD", "owntracks"),
+                os.environ["RECORDER_TOKEN"],
             )
         else:
             print(
                 "Dry run; nothing written. Use --apply only with a private local test database."
             )
-    except (ValueError, OSError) as exc:
+    except (KeyError, ValueError, OSError) as exc:
         parser.exit(1, f"Import failed: {exc}\n")
 
 
