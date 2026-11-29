@@ -20,8 +20,9 @@ type app struct {
 	db *pgxpool.Pool
 }
 
-// New builds the API around the caller's pool. Schema migrations run separately.
-func New(db *pgxpool.Pool) (*fiber.App, error) {
+// New builds the API around the caller's pool and optional transport middleware.
+// Schema migrations run separately.
+func New(db *pgxpool.Pool, middleware ...fiber.Handler) (*fiber.App, error) {
 	bodyLimit := 64 << 10
 	if value := os.Getenv("RECORDER_BODY_LIMIT_BYTES"); value != "" {
 		n, err := strconv.Atoi(value)
@@ -33,6 +34,9 @@ func New(db *pgxpool.Pool) (*fiber.App, error) {
 
 	a := app{db}
 	f := fiber.New(fiber.Config{BodyLimit: bodyLimit})
+	for _, handler := range middleware {
+		f.Use(handler)
+	}
 	f.Get("/healthz", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
 		defer cancel()

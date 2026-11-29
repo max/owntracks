@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/max/owntracks/recorder/internal/recorder"
 )
 
@@ -16,12 +15,12 @@ var application = sync.OnceValues(func() (http.HandlerFunc, error) {
 	if err != nil {
 		return nil, err
 	}
-	app, err := recorder.New(db)
+	app, err := recorder.New(db, useRequestContext)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return adaptor.FiberApp(app), nil
+	return vercelHandler(app), nil
 })
 
 // Handler serves both original request paths and Vercel's rewritten function path.
@@ -33,7 +32,10 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Restore the public route and leave only the caller’s filters in the query string.
+	h(w, r)
+}
+
+func restorePublicRoute(r *http.Request) *http.Request {
 	if r.URL.Path == "/api/index" {
 		rewritten, url := *r, *r.URL
 		q := url.Query()
@@ -43,8 +45,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		url.RawQuery = q.Encode()
 		rewritten.URL = &url
 		rewritten.RequestURI = url.RequestURI()
-		r = &rewritten
+		return &rewritten
 	}
-
-	h(w, r)
+	return r
 }
