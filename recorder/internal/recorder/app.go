@@ -67,6 +67,10 @@ func OpenDB(ctx context.Context) (*pgxpool.Pool, error) {
 		return nil, errors.New("invalid DATABASE_URL")
 	}
 
+	if config.ConnConfig.ConnectTimeout <= 0 {
+		config.ConnConfig.ConnectTimeout = 5 * time.Second
+	}
+
 	// Avoid relying on prepared statements surviving across pooled transactions.
 	if os.Getenv("PGX_EXEC_MODE") != "prepared" {
 		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
