@@ -28,6 +28,7 @@ services:
     environment:
       DATABASE_URL: postgres://owntracks:owntracks@db/owntracks?sslmode=disable
       PGX_EXEC_MODE: prepared
+      RECORDER_CURSOR_KEY: "${RECORDER_CURSOR_KEY:-}"
       RECORDER_BODY_LIMIT_BYTES: "${RECORDER_BODY_LIMIT_BYTES:-67108864}"
     ports:
       - "127.0.0.1:18083:8083"
