@@ -28,6 +28,7 @@ func TestHandler(t *testing.T) {
 		{"GET", "/api/index?__route=api/0/version", "", false, 401, "Unauthorized"},
 		{"GET", "/api/index?__route=api/0/locations&user=bench", "", true, 416, "user and device are required"},
 		{"POST", "/api/index?__route=pub&u=bench&d=test", `{"_type":"status"}`, true, 200, "[]"},
+		{"POST", "/api/index?__route=pub&u=bench&d=adapter", `{"_type":"location","lat":37.33,"lon":-122.01,"tst":1704067200}`, true, 200, "[]"},
 		{"POST", "/pub", `{"_type":"encrypted","data":"Y2lwaGVydGV4dA=="}`, true, 501, "encrypted reports are not supported"},
 		{"POST", "/api/index?__route=pub&u=other", `{}`, true, 403, "Forbidden"},
 	} {
@@ -49,8 +50,12 @@ func TestHandler(t *testing.T) {
 				r.SetBasicAuth("bench", password)
 			}
 
+			url, requestURI := *r.URL, r.RequestURI
 			w := httptest.NewRecorder()
 			Handler(w, r)
+			if *r.URL != url || r.RequestURI != requestURI {
+				t.Errorf("handler changed request from %q to %q", requestURI, r.RequestURI)
+			}
 
 			b, err := io.ReadAll(w.Result().Body)
 			if err != nil || w.Code != tt.status || !strings.Contains(string(b), tt.want) {

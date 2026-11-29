@@ -12,12 +12,16 @@ import (
 
 // A warm Vercel instance reuses its Fiber app and database pool across requests.
 var application = sync.OnceValues(func() (http.HandlerFunc, error) {
-	a, err := recorder.New(context.Background())
+	db, err := recorder.OpenDB(context.Background())
 	if err != nil {
 		return nil, err
 	}
-
-	return adaptor.FiberApp(a), nil
+	app, err := recorder.New(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return adaptor.FiberApp(app), nil
 })
 
 // Handler serves both original request paths and Vercel's rewritten function path.
@@ -31,12 +35,15 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 
 	// Restore the public route and leave only the caller’s filters in the query string.
 	if r.URL.Path == "/api/index" {
-		q := r.URL.Query()
-		r.URL.Path = "/" + q.Get("__route")
-		r.URL.RawPath = ""
+		rewritten, url := *r, *r.URL
+		q := url.Query()
+		url.Path = "/" + q.Get("__route")
+		url.RawPath = ""
 		q.Del("__route")
-		r.URL.RawQuery = q.Encode()
-		r.RequestURI = r.URL.RequestURI()
+		url.RawQuery = q.Encode()
+		rewritten.URL = &url
+		rewritten.RequestURI = url.RequestURI()
+		r = &rewritten
 	}
 
 	h(w, r)

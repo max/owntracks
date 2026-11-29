@@ -54,7 +54,7 @@ Core Location can supply a recent cached fix, and simulator-injected fixes go th
 | `inrids` | In the same loop, OwnTracks calls `getAndFillRid` for each matching region. | The IDs corresponding to those names. Not Apple beacon hardware identifiers and not IDs assigned by the Recorder. |
 | `poi` | The report caller can pass a POI string, e.g. through `sendNow:withPOI:…`. OwnTracks copies it if nonempty. | Annotation. Not a reverse-geocoded place chosen by Apple Maps or the server. |
 | `tag` | OwnTracks reads the app’s current `tag` from `NSUserDefaults` and copies it if nonempty. | App/user-defined context, not a sensor classification. |
-| `image` | Optional image bytes passed to the report builder; OwnTracks base64-encodes them. | Attachment content, not evidence of when or where it was captured. It can dominate report size. The Go service currently has a 64 KiB request-body limit **including** the base64 and JSON. |
+| `image` | Optional image bytes passed to the report builder; OwnTracks base64-encodes them. | Attachment content, not evidence of when or where it was captured. It can dominate report size. The Go service defaults to 64 KiB for the entire request body, including the base64 image and the rest of the JSON. Set `RECORDER_BODY_LIMIT_BYTES` to override this limit in bytes. The local Go Compose stack sets it to 64 MiB by default. |
 | `imagename` | Optional name passed alongside the attachment and copied if present. | Caller-supplied metadata; not a trusted filename. |
 | `topic` | The iOS HTTP sender adds its topic to the JSON before queueing it. | Logical OwnTracks topic even though the transport is HTTP. On `/last`, Go constructs its own canonical topic rather than trusting this client string. |
 
@@ -92,4 +92,4 @@ OwnTracks links are pinned to the exact iOS commit examined (`bbb7b762`, release
 - [Core Motion subscriptions](https://github.com/owntracks/ios/blob/bbb7b76220ff5e62b46ddaf76ac47b72cfd21c95/OwnTracks/OwnTracks/LocationManager.m#L249-L283) and [Apple’s CMMotionActivity API](https://developer.apple.com/documentation/coremotion/cmmotionactivity)
 - [Network path classification and Wi-Fi details](https://github.com/owntracks/ios/blob/bbb7b76220ff5e62b46ddaf76ac47b72cfd21c95/OwnTracks/OwnTracks/ConnType.m#L32-L156)
 - [HTTP queue construction and request headers](https://github.com/owntracks/ios/blob/bbb7b76220ff5e62b46ddaf76ac47b72cfd21c95/OwnTracks/OwnTracks/Connection.m#L339-L461)
-- [Go ingest and read projections](../recorder/internal/recorder/app.go) and [PostgreSQL migrations](../recorder/migrations/)
+- [Go publish](../recorder/internal/recorder/publish.go), [Go read projections](../recorder/internal/recorder/reads.go) and [PostgreSQL migrations](../recorder/migrations/)

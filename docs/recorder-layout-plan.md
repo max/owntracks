@@ -15,7 +15,10 @@ owntracks/
 │   ├── go.mod
 │   ├── go.sum
 │   ├── internal/recorder/
-│   │   ├── app.go                # Shared Fiber API, authentication, location queries
+│   │   ├── app.go                # Fiber routes and connection pool configuration
+│   │   ├── auth.go               # Resolve the authenticated account for each request
+│   │   ├── publish.go            # Validate, render, and atomically record a fix
+│   │   ├── reads.go              # Latest, history, listings, and field projection
 │   │   └── users.go              # Issue and rotate user tokens in PostgreSQL
 │   ├── api/
 │   │   ├── index.go              # Vercel HTTP entry point, no listening socket
@@ -37,7 +40,15 @@ owntracks/
 
 There is one binary, `recorder`. `serve`, `user create`, and `user rotate` are commands of that binary, not separately built programs. From `recorder/`, `go build .` should produce `./recorder`, and `go run . user --help` should work without knowing a `cmd/` path. Keep `serve` as the default so existing container invocations still work. The `cmd/` package owns the command tree; the module root remains the build target.
 
-Keep `internal/recorder` as the importable application package. The VPS listener and Vercel handler both call `recorder.New`; neither imports the root `main` package. The Vercel entry point doesn't start Cobra or open a listener. Goose remains a separate release step, not part of HTTP startup.
+## Runtime boundaries
+
+Keep one application package instead of separate service and repository packages. Each route uses one or a few PostgreSQL statements. Moving them behind interfaces would leave the same database rules in place and add another call to trace. Split the package by what each request does: authenticate, publish a fix, or read it back.
+
+- The standalone command owns its pool. It stops accepting connections and lets Fiber drain when it receives SIGTERM or SIGINT, then closes the pool.
+- The Vercel adapter owns a pool for the lifetime of the warm instance. It rewrites a copy of the incoming URL and passes the request to the same Fiber routes. It does not start Cobra or open a listener.
+- HTTP authentication resolves one principal with an account ID and name. SQL scopes reads and writes by that ID. Use the name for the canonical latest topic, not to choose an account.
+- PostgreSQL owns replay deduplication and latest ordering. Keep history insertion and latest advancement in one statement. Goose owns schema changes and runs separately, before HTTP startup.
+- The admin CLI opens a short-lived pool to create or rotate a token. The HTTP app does not own that lifecycle.
 
 ## Move sequence
 
