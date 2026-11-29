@@ -3,7 +3,6 @@ package recorder
 import (
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -64,46 +63,6 @@ func (a app) list(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"results": values})
 }
 
-func (a app) history(c fiber.Ctx) error {
-	format := field(c, "format")
-	if format != "" && format != "json" {
-		return c.Status(400).SendString("unrecognized format\n")
-	}
-
-	now := time.Now()
-	from, e1 := epoch(field(c, "from"), now.Add(-6*time.Hour))
-	to, e2 := epoch(field(c, "to"), now)
-	if e1 != nil || e2 != nil || from > to {
-		return c.Status(416).SendString("impossible date/time ranges\n")
-	}
-
-	user, device := field(c, "user"), field(c, "device")
-	if user == "" || device == "" {
-		return c.Status(416).SendString("user and device are required\n")
-	}
-
-	// Recorder excludes both time boundaries. A positive limit reads newest insertions first.
-	limit, _ := strconv.Atoi(field(c, "limit"))
-	q := `SELECT history_json FROM locations l JOIN devices d ON d.id=l.device_id JOIN users u ON u.id=d.user_id WHERE username=$1 AND d.name=$2 AND tst>$3 AND tst<$4 AND u.id=$5 ORDER BY l.id`
-	args := []any{user, device, from, to, requestOwner(c).id}
-	if limit > 0 {
-		q += ` DESC LIMIT $6`
-		args = append(args, limit)
-	}
-
-	rows, err := a.db.Query(c.Context(), q, args...)
-	data, err := collect(rows, err, field(c, "fields"))
-	if err != nil {
-		return dbFailure(err)
-	}
-
-	out := fiber.Map{"status": 200, "version": version, "data": data}
-	if len(data) > 0 {
-		out["count"] = len(data)
-	}
-	return c.JSON(out)
-}
-
 func collect(rows pgx.Rows, err error, fields string) ([]json.RawMessage, error) {
 	if err != nil {
 		return nil, err
@@ -112,29 +71,39 @@ func collect(rows pgx.Rows, err error, fields string) ([]json.RawMessage, error)
 
 	// Full reports are already JSON. Only decode them when the caller asks for named fields.
 	out := []json.RawMessage{}
-	names := strings.Split(fields, ",")
+	var names []string
+	if fields != "" {
+		names = strings.Split(fields, ",")
+	}
 	for rows.Next() {
 		var b json.RawMessage
 		if err := rows.Scan(&b); err != nil {
 			return nil, err
 		}
 
-		if fields != "" {
-			var all map[string]json.RawMessage
-			if err := json.Unmarshal(b, &all); err != nil {
+		if len(names) > 0 {
+			b, err = project(b, names)
+			if err != nil {
 				return nil, err
 			}
-			selected := make(map[string]json.RawMessage, len(names))
-			for _, k := range names {
-				if v, ok := all[k]; ok {
-					selected[k] = v
-				}
-			}
-			b, _ = json.Marshal(selected)
 		}
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+func project(b json.RawMessage, names []string) (json.RawMessage, error) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(b, &all); err != nil {
+		return nil, err
+	}
+	selected := make(map[string]json.RawMessage)
+	for _, k := range names {
+		if v, ok := all[k]; ok {
+			selected[k] = v
+		}
+	}
+	return json.Marshal(selected)
 }
 
 func epoch(s string, fallback time.Time) (int64, error) {

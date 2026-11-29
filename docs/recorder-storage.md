@@ -42,7 +42,7 @@ There is no JSONB copy or GIN index in the migrated layout. Text also preserves 
 
 ## Access and migration
 
-Run Goose up through [008](../recorder/migrations/008_user_tokens.sql) first. The `recorder` binary defaults to `serve` and also provides two admin commands (both use `DATABASE_URL`):
+Run Goose up through [009](../recorder/migrations/009_history_seek.sql) first. Migration 009 adds the index for device-scoped history pagination. The `recorder` binary defaults to `serve` and also provides two admin commands (both use `DATABASE_URL`):
 
 ```sh
 recorder user create alice  # new username; fails if already present
@@ -54,6 +54,31 @@ Each successful command prints the new random 256-bit token to stdout **once**. 
 PostgreSQL is the only source of logins. Migration 008 preserves existing users and history but leaves their token digests NULL. Use `rotate` to provision those users; use `create` for old environment-only accounts not present in the database. The old environment passwords are not accepted. Coordinate the cutover and update clients: stock iOS drops a queued report on `401`. For later rotations, update all devices using that user. New requests check the digest against PostgreSQL, so rotation requires no restart. An unavailable DB returns `503`, not `401`. Reads are scoped by authenticated user ID in SQL; there is no cross-account sharing or row-level security.
 
 Migration 007 backfills identities, links existing history by device ID, and renders existing latest documents before removing the old columns. Coordinate migration and binary rollout: old binaries do not understand the new schema. Downgrade to JSONB fails transactionally if a new document cannot be represented there. The local upgrade preserved all 20 pre-existing points before the simulator test.
+
+## Go history API
+
+`GET` or `POST /api/0/locations` requires the account's Basic Auth credentials. Without `page_size` or `cursor`, the response remains `{ "status": 200, "version": "…", "data": […] }`, with `count` when nonempty. Results are in insertion order unless a positive `limit` requests newest insertions first. If the result would exceed 10,000 rows or 4 MiB of serialized JSON, the API returns `413` without partial data. Narrow the range, select fewer `fields`, or use pagination. History queries have a PostgreSQL statement timeout; a database timeout returns `503`.
+
+Start a paginated read with `user`, `device`, and `page_size` (recommend `500`; allowed range `1`–`1000`). For example:
+
+```text
+/api/0/locations?user=alice&device=phone&from=2024-01-01&to=2024-02-01&fields=tst,lat,lon&page_size=500
+```
+
+The response contains `data` and `next_cursor`. Results are newest fix time first; the newest insertion wins ties. The time bounds are exclusive. If omitted on the first request, they default to six hours ago and the current time and stay fixed on subsequent requests. The optional `fields` projection is a comma-separated list of up to 512 bytes. The legacy `limit` parameter cannot be combined with pagination.
+
+Send `cursor=<URL-encoded next_cursor>` to get the next page, and stop when `next_cursor` is `null`. The cursor carries the original filters; omit them on follow-up requests or repeat the same values. Invalid cursors and mismatched filters return `400`. You can change `page_size` between requests; omitting it on a continuation uses `500`. Pages are not a database snapshot across requests: newly ingested points behind the cursor may appear, and points ahead of it will not.
+
+Regular pages are at most 1 MiB of serialized JSON, including the envelope and cursor, after field projection. If the next report cannot fit on a regular page by itself, that request returns `413`. Retry the same request with `page_size=1`: keep the cursor that failed, or keep the original filters if this was the first page. A singleton response is capped at 65 MiB, and a stored report larger than 65 MiB cannot be read through this endpoint. For a response that exceeds the singleton cap, restart the query with a smaller projection; for a stored report beyond the read cap, use an authorized database export. The API does not skip oversized reports. A proxy or hosting platform can impose a smaller response limit.
+
+Set `RECORDER_CURSOR_KEY` to a secret of at least 32 bytes. Use the same value on all Go Recorder instances. Rotating it invalidates existing cursors; the key is only required for pagination, which returns `503` if no usable key is configured. For local Compose, export a dev-only key before starting the stack:
+
+```sh
+export RECORDER_CURSOR_KEY="$(openssl rand -hex 32)"
+docker compose -p owntracks-go -f compose.go.yml up -d --build
+```
+
+Keep the key out of source control and logs. Treat cursors as opaque; the signature prevents tampering but does not encrypt the filters.
 
 ## No-tenant ablation
 

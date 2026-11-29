@@ -17,7 +17,8 @@ import (
 const version = "1.0.7" // Recorder API compatibility version.
 
 type app struct {
-	db *pgxpool.Pool
+	db        *pgxpool.Pool
+	cursorKey []byte
 }
 
 // New builds the API around the caller's pool. Schema migrations run separately.
@@ -31,7 +32,7 @@ func New(db *pgxpool.Pool) (*fiber.App, error) {
 		bodyLimit = n
 	}
 
-	a := app{db}
+	a := app{db: db, cursorKey: []byte(os.Getenv("RECORDER_CURSOR_KEY"))}
 	f := fiber.New(fiber.Config{BodyLimit: bodyLimit})
 	f.Get("/healthz", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
