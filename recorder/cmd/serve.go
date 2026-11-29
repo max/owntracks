@@ -34,7 +34,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if addr == "" {
 		addr = ":8083"
 	}
-	app, err := recorder.New(db)
+	app, err := recorder.NewStandalone(db)
 	if err != nil {
 		return err
 	}
